@@ -11,7 +11,7 @@
 #                                        update (with database backup and automatic rollback)
 #   azuracast-ctl channel main|test      switch channel and install its newest release
 #   azuracast-ctl backup [args]          AzuraCast backup   (azuracast:backup)
-#   azuracast-ctl restore <file> [args]  AzuraCast restore  (azuracast:restore)
+#   azuracast-ctl restore <file> [args]  AzuraCast restore  (azuracast:restore), then restart
 #   azuracast-ctl cli <command> [args]   run an AzuraCast console command
 #   azuracast-ctl db                     MariaDB shell on the AzuraCast database
 #
@@ -246,6 +246,18 @@ cmd_update() {
     return "${PIPESTATUS[0]}"
 }
 
+cmd_restore() {
+    require_root
+    azuracast_restore "$@"
+    # Like docker.sh restore: restart the stack so supervisord loads the restored stations.
+    log "Restarting AzuraCast to load the restored stations"
+    systemctl restart azuracast.service
+    service_healthy 600 || die "AzuraCast did not come back after the restore. Check: azuracast-ctl status"
+    ok "Restore complete."
+    warn "Scheduled sync tasks stay disabled after a restore (AzuraCast default)."
+    warn "Check your data, then enable them again: azuracast-ctl cli azuracast:settings:set sync_disabled false"
+}
+
 main() {
     local cmd="${1:-}"
     shift || true
@@ -260,7 +272,7 @@ main() {
             [[ "${1:-}" == "main" || "${1:-}" == "test" ]] || die "Usage: azuracast-ctl channel main|test"
             cmd_update --channel "$1" --force ;;
         backup) exec azuracast_cli azuracast:backup "$@" ;;
-        restore) exec azuracast_restore "$@" ;;
+        restore) cmd_restore "$@" ;;
         cli) exec azuracast_cli "$@" ;;
         db) exec azuracast_db "$@" ;;
         ""|-h|--help|help) usage ;;
