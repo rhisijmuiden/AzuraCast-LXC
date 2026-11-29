@@ -72,6 +72,22 @@ Instellingen staan in `/etc/azuracast/azuracast.env` (daarna `azuracast-ctl rest
 - `test` = test. Elke push bouwt prerelease `vX.Y.Z-test.N`.
 - Wijzigingen gaan via pull requests: eerst naar `test`, daarna van `test` naar `main`.
 
+## Nieuwe AzuraCast-versies
+
+Elke maandag haalt de workflow `upstream-sync.yml` nieuwe code van upstream AzuraCast (`main`) binnen in
+een branch vanaf `test`. Hij verhoogt `native/VERSION` en opent een pull request naar `test`. Na het
+mergen krijgen installaties op het testkanaal de nieuwe versie via de updateknop
+(Beheer > Updates) of `azuracast-ctl update`. Door `test` in `main` te mergen komt hij ook beschikbaar
+voor het productiekanaal. Je kunt de workflow ook met de hand starten (Actions > AzuraCast-LXC upstream
+sync).
+
+Geeft het samenvoegen conflicten, dan wordt de pull request geopend vanaf een kopie van upstream, zodat
+je de conflicten op GitHub kunt oplossen.
+
+Upstream wijzigt vaak bestanden in `.github/workflows`. Voeg daarom een repository-secret `SYNC_TOKEN`
+toe: een fine-grained personal access token voor deze repository met Contents, Pull requests en
+Workflows op lezen en schrijven.
+
 ## Verschillen met Docker-AzuraCast
 
 - Niet ondersteund door het AzuraCast-project; meld problemen in deze repository.
