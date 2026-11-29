@@ -1,0 +1,153 @@
+name: AzuraCast-LXC upstream sync
+
+# Weekly: bring new AzuraCast code from upstream (AzuraCast/AzuraCast, branch main) into this fork.
+#
+#   1. Merge upstream main into a branch upstream-sync/<date> made from test.
+#   2. Bump native/VERSION (patch), so the next promotion to main publishes a new production release.
+#   3. Open a pull request to test and start the checks on it.
+#
+# After the pull request is merged, native-release.yml publishes a test release (prerelease) that
+# installations on the test channel get through the update button. Merging test into main publishes
+# the production release.
+#
+# If the merge has conflicts, the pull request is opened from a plain copy of upstream main
+# (branch upstream-sync/<date>-conflicts) so the conflicts show on GitHub and can be resolved there.
+#
+# Token: upstream commits often change files in .github/workflows, and the built-in workflow token
+# may not push those. Add a repository secret SYNC_TOKEN: a fine-grained personal access token for
+# this repository with Contents, Pull requests and Workflows set to read and write. Without it the
+# built-in token is used, which also needs Settings > Actions > General > "Allow GitHub Actions to
+# create and approve pull requests", and the checks are then started by this workflow.
+on:
+  schedule:
+    - cron: '17 4 * * 1'   # Mondays 04:17 UTC
+  workflow_dispatch:
+    inputs:
+      upstream_ref:
+        description: 'Upstream branch or tag to merge'
+        required: false
+        default: 'main'
+
+permissions:
+  contents: write
+  pull-requests: write
+  actions: write
+
+concurrency:
+  group: upstream-sync
+  cancel-in-progress: false
+
+env:
+  UPSTREAM_REPO: AzuraCast/AzuraCast
+  UPSTREAM_REF: ${{ inputs.upstream_ref || 'main' }}
+  BASE_BRANCH: test
+  HAS_SYNC_TOKEN: ${{ secrets.SYNC_TOKEN != '' }}
+
+jobs:
+  sync:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ env.BASE_BRANCH }}
+          fetch-depth: 0
+          token: ${{ secrets.SYNC_TOKEN || github.token }}
+
+      - name: Fetch upstream
+        id: fetch
+        run: |
+          git remote add upstream "https://github.com/${UPSTREAM_REPO}.git"
+          git fetch --no-tags upstream "${UPSTREAM_REF}"
+          upstream_sha="$(git rev-parse FETCH_HEAD)"
+          echo "sha=${upstream_sha}" >> "$GITHUB_OUTPUT"
+          if git merge-base --is-ancestor "${upstream_sha}" HEAD; then
+            echo "Nothing new upstream (${upstream_sha::7} is already in ${BASE_BRANCH})."
+            echo "new=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "new=true" >> "$GITHUB_OUTPUT"
+            {
+              echo 'log<<EOF'
+              git log --no-merges --format='- %s (%h)' "HEAD..${upstream_sha}" | head -n 60
+              echo 'EOF'
+            } >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Skip when an open sync pull request already covers this
+        id: open
+        if: steps.fetch.outputs.new == 'true'
+        env:
+          GH_TOKEN: ${{ secrets.SYNC_TOKEN || github.token }}
+        run: |
+          existing="$(gh pr list --base "${BASE_BRANCH}" --state open --json number,headRefName \
+            --jq '[.[] | select(.headRefName | startswith("upstream-sync/"))][0].number // empty')"
+          if [ -n "$existing" ]; then
+            echo "Sync pull request #${existing} is still open; merge or close it first."
+            echo "skip=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "skip=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Merge upstream and bump version
+        id: merge
+        if: steps.fetch.outputs.new == 'true' && steps.open.outputs.skip != 'true'
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          stamp="$(date -u +%Y%m%d)"
+          upstream_sha="${{ steps.fetch.outputs.sha }}"
+
+          if git merge --no-ff --no-edit -m "Merge upstream AzuraCast ${UPSTREAM_REF} (${upstream_sha::7})" "${upstream_sha}"; then
+            old="$(tr -d '[:space:]' < native/VERSION)"
+            IFS=. read -r major minor patch <<<"$old"
+            new="${major}.${minor}.$((patch + 1))"
+            echo "$new" > native/VERSION
+            git commit -am "Native: version ${new} (upstream ${upstream_sha::7})"
+            branch="upstream-sync/${stamp}"
+            echo "conflicts=false" >> "$GITHUB_OUTPUT"
+            echo "version=${new}" >> "$GITHUB_OUTPUT"
+          else
+            git merge --abort
+            git checkout -B "tmp-upstream" "${upstream_sha}"
+            branch="upstream-sync/${stamp}-conflicts"
+            echo "conflicts=true" >> "$GITHUB_OUTPUT"
+          fi
+          git push --force origin "HEAD:refs/heads/${branch}"
+          echo "branch=${branch}" >> "$GITHUB_OUTPUT"
+
+      - name: Open pull request
+        if: steps.merge.outputs.branch != ''
+        env:
+          GH_TOKEN: ${{ secrets.SYNC_TOKEN || github.token }}
+          BRANCH: ${{ steps.merge.outputs.branch }}
+          UPSTREAM_SHA: ${{ steps.fetch.outputs.sha }}
+          CONFLICTS: ${{ steps.merge.outputs.conflicts }}
+          NEW_VERSION: ${{ steps.merge.outputs.version }}
+          UPSTREAM_LOG: ${{ steps.fetch.outputs.log }}
+        run: |
+          branch="$BRANCH"
+          upstream_sha="$UPSTREAM_SHA"
+          if [ "$CONFLICTS" = "true" ]; then
+            title="Upstream sync ${UPSTREAM_REF} (${upstream_sha::7}): merge conflicts"
+            intro="Merging upstream \`${UPSTREAM_REF}\` into \`${BASE_BRANCH}\` has conflicts. This branch is a plain copy of upstream; resolve the conflicts here, keep the native changes, and bump \`native/VERSION\`."
+          else
+            title="Upstream sync ${UPSTREAM_REF} (${upstream_sha::7}), version ${NEW_VERSION}"
+            intro="Merges upstream \`${UPSTREAM_REF}\` into \`${BASE_BRANCH}\` without conflicts and bumps \`native/VERSION\` to ${NEW_VERSION}."
+          fi
+          # Upstream commit messages are data: write them with printf, never through the shell.
+          {
+            printf '%s\n\n' "$intro"
+            printf '%s\n\n' "After merging, a test release is published for installations on the test channel. Promote to production by merging test into main."
+            printf '%s\n' "## Upstream changes"
+            printf '%s\n' "$UPSTREAM_LOG"
+          } > "$RUNNER_TEMP/body.md"
+          gh pr create --base "${BASE_BRANCH}" --head "${branch}" --title "${title}" --body-file "$RUNNER_TEMP/body.md"
+
+      - name: Start checks on the sync branch
+        # Pull requests opened with the built-in workflow token do not start other workflows.
+        if: steps.merge.outputs.branch != '' && env.HAS_SYNC_TOKEN != 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          BRANCH: ${{ steps.merge.outputs.branch }}
+        run: |
+          gh workflow run default.yml --ref "$BRANCH"
+          gh workflow run native-checks.yml --ref "$BRANCH"

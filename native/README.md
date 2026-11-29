@@ -71,6 +71,21 @@ Settings live in `/etc/azuracast/azuracast.env` (run `azuracast-ctl restart` aft
 - `test` = test. Every push builds prerelease `vX.Y.Z-test.N`.
 - Changes go through pull requests: first to `test`, then from `test` to `main`.
 
+## New AzuraCast versions
+
+Every Monday the workflow `upstream-sync.yml` merges new code from upstream AzuraCast (`main`) into a
+branch made from `test`, bumps `native/VERSION` and opens a pull request to `test`. Once it is merged,
+installations on the test channel get the new version through the update button
+(Administration > Updates) or `azuracast-ctl update`. Merging `test` into `main` publishes it for the
+production channel. You can also run the workflow by hand (Actions > AzuraCast-LXC upstream sync).
+
+If the merge has conflicts, the pull request is opened from a copy of upstream so they can be
+resolved on GitHub.
+
+Upstream often changes files in `.github/workflows`. Add a repository secret `SYNC_TOKEN`: a
+fine-grained personal access token for this repository with Contents, Pull requests and Workflows set
+to read and write.
+
 ## Differences from Docker AzuraCast
 
 - Not supported by the AzuraCast project; report problems in this repository.
