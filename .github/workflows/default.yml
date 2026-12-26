@@ -60,12 +60,13 @@ jobs:
           vendor/bin/codecept run Unit --no-interaction
 
       - name: Check Added DB Migrations
+        # AzuraCast-LXC: compare against upstream AzuraCast main, not the PR base. Upstream syncs bring
+        # in migrations that were part of an upstream stable release and correctly sort before its
+        # marker; what must be checked is only the migrations this fork adds on top of upstream.
         if: github.event_name == 'pull_request'
-        env:
-          BASE_SHA: ${{ github.event.pull_request.base.sha }}
         run: |
-          git fetch --no-tags --depth=1 origin "$BASE_SHA"
-          php backend/bin/console azuracast:dev:check-migrations "$BASE_SHA"
+          git fetch --no-tags --depth=1 https://github.com/AzuraCast/AzuraCast.git main
+          php backend/bin/console azuracast:dev:check-migrations "$(git rev-parse FETCH_HEAD)"
 
   node-test:
     name: Node Test Suite
