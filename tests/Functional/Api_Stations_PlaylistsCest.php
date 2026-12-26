@@ -13,7 +13,6 @@ use FunctionalTester;
 class Api_Stations_PlaylistsCest extends CestAbstract
 {
     /**
-     * @before setupComplete
      * @before login
      */
     public function managePlaylists(FunctionalTester $I): void
@@ -39,7 +38,6 @@ class Api_Stations_PlaylistsCest extends CestAbstract
     }
 
     /**
-     * @before setupComplete
      * @before login
      */
     public function filterPlaylists(FunctionalTester $I): void
@@ -210,7 +208,6 @@ class Api_Stations_PlaylistsCest extends CestAbstract
     }
 
     /**
-     * @before setupComplete
      * @before login
      */
     public function rejectInvalidPlaylistFilters(FunctionalTester $I): void
@@ -231,7 +228,6 @@ class Api_Stations_PlaylistsCest extends CestAbstract
     }
 
     /**
-     * @before setupComplete
      * @before login
      */
     public function savePreserveQueueOnRecursiveResetOfMembers(FunctionalTester $I): void
@@ -329,7 +325,6 @@ class Api_Stations_PlaylistsCest extends CestAbstract
     }
 
     /**
-     * @before setupComplete
      * @before login
      */
     public function flagParentGroupsThatAvoidDuplicates(FunctionalTester $I): void
@@ -393,6 +388,110 @@ class Api_Stations_PlaylistsCest extends CestAbstract
             $this->grabParentGroupsAvoidingDuplicates($I, $middleGroup)
         );
         $I->assertSame([], $this->grabParentGroupsAvoidingDuplicates($I, $topGroupAvoiding));
+    }
+
+    /**
+     * @before login
+     */
+    public function savePlayOnlyViaGroupsOfScheduleItems(FunctionalTester $I): void
+    {
+        $I->wantTo('Save the play only via playlist groups option of schedule items via API.');
+
+        $station = $this->getTestStation();
+        $listUrl = "/api/station/{$station->id}/playlists";
+
+        $this->clearPlaylists($I, $listUrl);
+
+        $playlist = $this->createPlaylist(
+            $I,
+            $listUrl,
+            [
+                'name' => 'Member Songs',
+                'source' => PlaylistSources::Songs->value,
+                'schedule_items' => [
+                    $this->scheduleItem(900, 1000, true),
+                    $this->scheduleItem(1400, 1500, false),
+                ],
+            ],
+            ['name' => 'Member Songs']
+        );
+        $links = Types::array($playlist['links'] ?? null);
+
+        $I->sendGet(Types::string($links['self'] ?? null));
+        $I->seeResponseCodeIs(200);
+
+        $body = Types::array(json_decode($I->grabResponse(), true, 512, JSON_THROW_ON_ERROR));
+
+        $playOnlyViaGroupsByStartTime = [];
+        foreach (Types::array($body['schedule_items'] ?? null) as $scheduleItem) {
+            $scheduleItem = Types::array($scheduleItem);
+            $playOnlyViaGroupsByStartTime[Types::int($scheduleItem['start_time'] ?? null)] =
+                $scheduleItem['play_only_via_groups'] ?? null;
+        }
+        ksort($playOnlyViaGroupsByStartTime);
+
+        $I->assertSame([900 => true, 1400 => false], $playOnlyViaGroupsByStartTime);
+    }
+
+    /**
+     * @before login
+     */
+    public function hidePlayOnlyViaGroupsItemsOfMembersFromSchedule(FunctionalTester $I): void
+    {
+        $I->wantTo('Hide schedule items of playlist group members that only play via their groups via API.');
+
+        $station = $this->getTestStation();
+        $listUrl = "/api/station/{$station->id}/playlists";
+
+        $this->clearPlaylists($I, $listUrl);
+
+        $member = $this->createPlaylist(
+            $I,
+            $listUrl,
+            [
+                'name' => 'Member Songs',
+                'source' => PlaylistSources::Songs->value,
+                'schedule_items' => [
+                    $this->scheduleItem(900, 1000, true),
+                    $this->scheduleItem(1400, 1500, false),
+                ],
+            ],
+            ['name' => 'Member Songs']
+        );
+
+        $lone = $this->createPlaylist(
+            $I,
+            $listUrl,
+            [
+                'name' => 'Lone Songs',
+                'source' => PlaylistSources::Songs->value,
+                'schedule_items' => [
+                    $this->scheduleItem(900, 1000, true),
+                ],
+            ],
+            ['name' => 'Lone Songs']
+        );
+
+        $group = $this->createPlaylist($I, $listUrl, [
+            'name' => 'Playlist Group',
+            'source' => PlaylistSources::Playlists->value,
+        ]);
+
+        $this->putMembers($I, $group, [$member]);
+
+        $expectedEventRows = [
+            [Types::string($lone['name'] ?? null), '09:00'],
+            [Types::string($member['name'] ?? null), '14:00'],
+        ];
+
+        $I->assertSame(
+            $expectedEventRows,
+            $this->grabScheduleEventRows($I, "{$listUrl}/schedule", 'title')
+        );
+        $I->assertSame(
+            $expectedEventRows,
+            $this->grabScheduleEventRows($I, "/api/station/{$station->id}/schedule", 'name')
+        );
     }
 
     /**
@@ -529,5 +628,41 @@ class Api_Stations_PlaylistsCest extends CestAbstract
             $I->sendDelete(Types::string($links['self'] ?? null));
             $I->seeResponseCodeIs(200);
         }
+    }
+
+    /**
+     * @return array<string, mixed>
+     */
+    private function scheduleItem(int $startTime, int $endTime, bool $playOnlyViaGroups): array
+    {
+        return [
+            'start_time' => $startTime,
+            'end_time' => $endTime,
+            'start_date' => null,
+            'end_date' => null,
+            'days' => [],
+            'play_only_via_groups' => $playOnlyViaGroups,
+        ];
+    }
+
+    /**
+     * @return list<array{string, string}> Event name and start time (HH:MM), sorted by name
+     */
+    private function grabScheduleEventRows(FunctionalTester $I, string $scheduleUrl, string $nameKey): array
+    {
+        $I->sendGet($scheduleUrl, ['start' => '2030-01-14', 'end' => '2030-01-14']);
+        $I->seeResponseCodeIs(200);
+
+        $eventRows = [];
+        foreach (Types::array(json_decode($I->grabResponse(), true, 512, JSON_THROW_ON_ERROR)) as $event) {
+            $event = Types::array($event);
+            $eventRows[] = [
+                Types::string($event[$nameKey] ?? null),
+                substr(Types::string($event['start'] ?? null), 11, 5),
+            ];
+        }
+        sort($eventRows);
+
+        return $eventRows;
     }
 }

@@ -263,7 +263,10 @@ final class PlaylistsController extends AbstractScheduledEntityController
                 SELECT ssc, sp
                 FROM App\Entity\StationSchedule ssc
                 JOIN ssc.playlist sp
-                WHERE sp.station = :station AND sp.is_jingle = 0 AND sp.is_enabled = 1
+                WHERE sp.station = :station
+                    AND sp.is_jingle = 0
+                    AND sp.is_enabled = 1
+                    AND (ssc.play_only_via_groups = 0 OR sp.playlist_groups IS EMPTY)
             DQL
         )->setParameter('station', $station)
             ->execute();
@@ -454,11 +457,13 @@ final class PlaylistsController extends AbstractScheduledEntityController
                 );
             }
 
-            $return['links']['reshuffle'] = $router->fromHere(
-                routeName: 'api:stations:playlist:reshuffle',
-                routeParams: ['id' => $record->id],
-                absolute: !$isInternal
-            );
+            if (PlaylistOrders::Random !== $record->order) {
+                $return['links']['reshuffle'] = $router->fromHere(
+                    routeName: 'api:stations:playlist:reshuffle',
+                    routeParams: ['id' => $record->id],
+                    absolute: !$isInternal
+                );
+            }
         }
 
         if (PlaylistSources::Playlists === $record->source) {
